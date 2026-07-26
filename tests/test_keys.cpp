@@ -55,6 +55,12 @@ TEST(keys_parse_modifiers) {
   // An uppercase letter under a modifier means the same as an explicit Shift.
   CHECK(KeyChordEqual(Parse(arena, "<C-A>").chords[0], expected));
 
+  // '+' is Shift+'=' — used by the global zoom-in binding.
+  KeyChord plus = KeyChordKey(Key::Equal, KeyMod::Ctrl | KeyMod::Shift);
+  CHECK_EQ(Parse(arena, "<C-+>").count, 1);
+  CHECK(KeyChordEqual(Parse(arena, "<C-+>").chords[0], plus));
+  CHECK(KeyChordEqual(Parse(arena, "<C-S-=>").chords[0], plus));
+
   ArenaRelease(arena);
 }
 
@@ -125,9 +131,10 @@ TEST(keys_parse_literal_angle_bracket) {
   CHECK(KeyChordEqual(Parse(arena, "<lt>").chords[0], KeyChordChar('<')));
   CHECK(KeyChordEqual(Parse(arena, ">").chords[0], KeyChordChar('>')));
 
-  // An unrecognised <...> form falls back to a literal '<' rather than failing.
+  // A closed but unrecognised <...> form is rejected so it cannot install a
+  // bare-'<' prefix on a keymap.
   KeyChordSequence junk = Parse(arena, "<nonsense>");
-  CHECK(KeyChordEqual(junk.chords[0], KeyChordChar('<')));
+  CHECK_EQ(junk.count, 0);
 
   ArenaRelease(arena);
 }

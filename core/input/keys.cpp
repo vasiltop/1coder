@@ -41,6 +41,7 @@ constexpr KeyNameEntry kKeyNames[] = {
     case ' ':  return Key::Space;
     case '-':  return Key::Minus;
     case '=':  return Key::Equal;
+    case '+':  return Key::Equal;
     case '[':  return Key::LeftBracket;
     case ']':  return Key::RightBracket;
     case '\\': return Key::Backslash;
@@ -96,7 +97,9 @@ constexpr KeyNameEntry kKeyNames[] = {
 
   // "<C-S-a>" and "<C-A>" mean the same press, so fold an uppercase letter
   // into an explicit Shift rather than leaving the two forms distinct.
+  // '+' is Shift+'=' on a US keyboard, so "<C-+>" folds the same way.
   if (CharIsUpper((u8)d.codepoint)) mods |= KeyMod::Shift;
+  if (d.codepoint == '+') mods |= KeyMod::Shift;
 
   return KeyChordKey(key, mods);
 }
@@ -131,9 +134,12 @@ KeyChord KeyChordParse(String8 spec, u64 *offset, KeyChord leader) {
         *offset = close + 1;
         return chord;
       }
+      // A closed but unrecognised <...> form is rejected rather than falling
+      // back to a literal '<', which would poison the keymap with a prefix.
+      return KeyChord{};
     }
-    // An unmatched or unrecognised '<' is taken literally, so a binding on the
-    // '<' key itself does not need escaping.
+    // An unmatched '<' is taken literally, so a binding on the '<' key itself
+    // does not need escaping.
   }
 
   DecodedCodepoint d = Utf8Decode(spec, *offset);
