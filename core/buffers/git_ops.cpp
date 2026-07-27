@@ -612,3 +612,139 @@ String8 GitShow(Arena *arena, String8 root, String8 rev) {
   }
   return result.stdout_text;
 }
+
+bool RefExists(Arena *arena, String8 root, String8 ref) {
+  String8 args[] = {Str8Lit("show-ref"), Str8Lit("--verify"), Str8Lit("--quiet"), ref};
+  GitResult result = RunGitArgs(arena, root, args, ArrayCount(args));
+  return result.started && result.exit_code == 0;
+}
+
+GitBranchList GitLoadBranches(Arena *arena, String8 root) {
+  GitBranchList list = {};
+  // tab-separated: short name, HEAD marker (* or space), refname for kind
+  String8 args[] = {Str8Lit("for-each-ref"),
+                    Str8Lit("--format=%(refname:short)\t%(HEAD)\t%(refname)"),
+                    Str8Lit("refs/heads/"), Str8Lit("refs/remotes/")};
+  GitResult result = RunGitArgs(arena, root, args, ArrayCount(args));
+  if (!result.started) {
+    list.error = result.stderr_text.size ? result.stderr_text
+                                         : PushStr8Copy(arena, Str8Lit("git not available"));
+    return list;
+  }
+  if (result.exit_code != 0) {
+    list.error = result.stderr_text.size ? result.stderr_text
+                                         : PushStr8Copy(arena, Str8Lit("git for-each-ref failed"));
+    return list;
+  }
+
+  String8List lines = Str8SplitChar(arena, result.stdout_text, '\n');
+  u64 count = 0;
+  for (String8Node *node = lines.first; node; node = node->next) {
+    String8 line = Str8SkipChopWhitespace(node->string);
+    if (line.size == 0) continue;
+    count += 1;
+  }
+  list.entries = PushArray(arena, GitBranchEntry, Max(count, (u64)1));
+
+  for (String8Node *node = lines.first; node; node = node->next) {
+    String8 line = Str8SkipChopWhitespace(node->string);
+    if (line.size == 0) continue;
+
+    u64 tab1 = Str8FindFirstChar(line, '\t');
+    if (tab1 >= line.size) continue;
+    String8 name = Str8Prefix(line, tab1);
+    String8 rest = Str8Skip(line, tab1 + 1);
+    u64 tab2 = Str8FindFirstChar(rest, '\t');
+    if (tab2 >= rest.size) continue;
+    String8 head_mark = Str8Prefix(rest, tab2);
+    String8 refname = Str8Skip(rest, tab2 + 1);
+
+    // Skip remote symbolic HEAD (origin/HEAD).
+    if (Str8StartsWith(refname, Str8Lit("refs/remotes/")) &&
+        Str8EndsWith(name, Str8Lit("/HEAD"))) {
+      continue;
+    }
+
+    GitBranchEntry *e = &list.entries[list.count++];
+    e->name = PushStr8Copy(arena, name);
+    e->is_remote = Str8StartsWith(refname, Str8Lit("refs/remotes/"));
+    e->is_current = (head_mark.size > 0 && head_mark.str[0] == '*');
+  }
+  return list;
+}
+
+GitResult GitCheckout(Arena *arena, String8 root, String8 name) {
+  name = Str8SkipChopWhitespace(name);
+  if (name.size == 0) {
+    GitResult empty = {};
+    empty.stderr_text = PushStr8Copy(arena, Str8Lit("checkout: empty branch name"));
+    return empty;
+  }
+
+  TempArena scratch = ScratchBegin1(arena);
+  String8 local_ref = PushStr8F(scratch.arena, "refs/heads/%.*s", (int)name.size, (char *)name.str);
+  if (RefExists(scratch.arena, root, local_ref)) {
+    String8 args[] = {Str8Lit("checkout"), name};
+    GitResult result = RunGitArgs(arena, root, args, ArrayCount(args));
+    ScratchEnd(scratch);
+    return result;
+  }
+
+  String8 remote_ref =
+      PushStr8F(scratch.arena, "refs/remotes/%.*s", (int)name.size, (char *)name.str);
+  if (RefExists(scratch.arena, root, remote_ref)) {
+    u64 slash = Str8FindFirstChar(name, '/');
+    String8 local = (slash < name.size) ? Str8Skip(name, slash + 1) : name;
+    String8 tip_ref =
+        PushStr8F(scratch.arena, "refs/heads/%.*s", (int)local.size, (char *)local.str);
+    if (local.size > 0 && RefExists(scratch.arena, root, tip_ref)) {
+      String8 args[] = {Str8Lit("checkout"), local};
+      GitResult result = RunGitArgs(arena, root, args, ArrayCount(args));
+      ScratchEnd(scratch);
+      return result;
+    }
+    String8 args[] = {Str8Lit("checkout"), Str8Lit("--track"), name};
+    GitResult result = RunGitArgs(arena, root, args, ArrayCount(args));
+    ScratchEnd(scratch);
+    return result;
+  }
+
+  // Fall through: let git report unknown branch / detached SHA / etc.
+  String8 args[] = {Str8Lit("checkout"), name};
+  GitResult result = RunGitArgs(arena, root, args, ArrayCount(args));
+  ScratchEnd(scratch);
+  return result;
+}
+
+GitResult GitBranchCreate(Arena *arena, String8 root, String8 name) {
+  name = Str8SkipChopWhitespace(name);
+  if (name.size == 0) {
+    GitResult empty = {};
+    empty.stderr_text = PushStr8Copy(arena, Str8Lit("branch-create: empty name"));
+    return empty;
+  }
+  String8 args[] = {Str8Lit("checkout"), Str8Lit("-b"), name};
+  return RunGitArgs(arena, root, args, ArrayCount(args));
+}
+
+GitResult GitBranchRename(Arena *arena, String8 root, String8 new_name) {
+  new_name = Str8SkipChopWhitespace(new_name);
+  if (new_name.size == 0) {
+    GitResult empty = {};
+    empty.stderr_text = PushStr8Copy(arena, Str8Lit("branch-rename: empty name"));
+    return empty;
+  }
+  String8 args[] = {Str8Lit("branch"), Str8Lit("-m"), new_name};
+  return RunGitArgs(arena, root, args, ArrayCount(args));
+}
+
+GitResult GitBranchDelete(Arena *arena, String8 root, String8 name) {
+  name = Str8SkipChopWhitespace(name);
+  if (name.size == 0) {
+    GitResult empty = {};
+    empty.stderr_text = PushStr8Copy(arena, Str8Lit("branch-delete: empty name"));
+    return empty;
+  }
+  String8 args[] = {Str8Lit("branch"), Str8Lit("-d"), name};
+  return RunGitArgs(arena, root, args, ArrayCount(args));
+}

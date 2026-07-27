@@ -505,3 +505,97 @@ TEST(git_gg_goes_to_file_start) {
 
   Destroy(&f);
 }
+
+TEST(git_branch_ops_create_checkout_rename_delete) {
+  if (!HaveGit()) return;
+  Fixture f = MakeFixture("git_branches");
+  if (!InitRepo(&f)) {
+    Destroy(&f);
+    return;
+  }
+  WriteFile(&f, "a.txt", Str8Lit("x\n"));
+  CHECK_EQ(RunIn(f.arena, f.dir.path, {Str8Lit("add"), Str8Lit("a.txt")}).exit_code, 0);
+  CHECK_EQ(RunIn(f.arena, f.dir.path, {Str8Lit("commit"), Str8Lit("-m"), Str8Lit("c")}).exit_code, 0);
+
+  GitBranchList initial = GitLoadBranches(f.arena, f.dir.path);
+  CHECK(initial.error.size == 0);
+  CHECK(initial.count >= 1);
+
+  bool found_main = false;
+  for (u64 i = 0; i < initial.count; i += 1) {
+    if (Str8Match(initial.entries[i].name, Str8Lit("main")) && initial.entries[i].is_current) {
+      found_main = true;
+    }
+  }
+  CHECK(found_main);
+
+  GitResult created = GitBranchCreate(f.arena, f.dir.path, Str8Lit("feature"));
+  CHECK(created.started);
+  CHECK_EQ(created.exit_code, 0);
+
+  GitStatus on_feature = GitLoadStatus(f.arena, f.dir.path);
+  CHECK_STR(on_feature.branch.head, Str8Lit("feature"));
+
+  GitResult renamed = GitBranchRename(f.arena, f.dir.path, Str8Lit("topic"));
+  CHECK(renamed.started);
+  CHECK_EQ(renamed.exit_code, 0);
+  GitStatus on_topic = GitLoadStatus(f.arena, f.dir.path);
+  CHECK_STR(on_topic.branch.head, Str8Lit("topic"));
+
+  GitResult back = GitCheckout(f.arena, f.dir.path, Str8Lit("main"));
+  CHECK(back.started);
+  CHECK_EQ(back.exit_code, 0);
+
+  GitResult deleted = GitBranchDelete(f.arena, f.dir.path, Str8Lit("topic"));
+  CHECK(deleted.started);
+  CHECK_EQ(deleted.exit_code, 0);
+
+  GitBranchList after = GitLoadBranches(f.arena, f.dir.path);
+  for (u64 i = 0; i < after.count; i += 1) {
+    CHECK(!Str8Match(after.entries[i].name, Str8Lit("topic")));
+    CHECK(!Str8Match(after.entries[i].name, Str8Lit("feature")));
+  }
+
+  Destroy(&f);
+}
+
+TEST(git_bb_opens_branch_picker_and_checkouts) {
+  if (!HaveGit()) return;
+  Fixture f = MakeFixture("git_bb");
+  if (!InitRepo(&f)) {
+    Destroy(&f);
+    return;
+  }
+  WriteFile(&f, "a.txt", Str8Lit("x\n"));
+  CHECK_EQ(RunIn(f.arena, f.dir.path, {Str8Lit("add"), Str8Lit("a.txt")}).exit_code, 0);
+  CHECK_EQ(RunIn(f.arena, f.dir.path, {Str8Lit("commit"), Str8Lit("-m"), Str8Lit("c")}).exit_code, 0);
+  CHECK_EQ(RunIn(f.arena, f.dir.path, {Str8Lit("checkout"), Str8Lit("-b"), Str8Lit("other")}).exit_code,
+           0);
+  CHECK_EQ(RunIn(f.arena, f.dir.path, {Str8Lit("checkout"), Str8Lit("main")}).exit_code, 0);
+
+  CommandExecLine(&f.ed, Str8Lit("git"));
+  Buffer *status = GitStatusBuffer(&f);
+  CHECK(status != nullptr);
+
+  EditorProcessSpec(&f.ed, "bb");
+  Buffer *picker = EditorFocusedBuffer(&f.ed);
+  CHECK(picker != nullptr);
+  CHECK(Str8Match(picker->name, Str8Lit("[git-branches]")));
+
+  TempArena scratch = ScratchBegin();
+  String8 text = BufferAll(scratch.arena, picker);
+  CHECK(Contains(text, Str8Lit("main")));
+  CHECK(Contains(text, Str8Lit("other")));
+  ScratchEnd(scratch);
+
+  CommandExecLine(&f.ed, Str8Lit("git-checkout other"));
+  status = GitStatusBuffer(&f);
+  CHECK(status != nullptr);
+  GitBufferReload(&f.ed, status);
+  scratch = ScratchBegin();
+  text = BufferAll(scratch.arena, status);
+  CHECK(Contains(text, Str8Lit("Head: other")));
+  ScratchEnd(scratch);
+
+  Destroy(&f);
+}

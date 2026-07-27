@@ -2115,6 +2115,59 @@ static void Cmd_git_arg_set_upstream(CommandArgs *a) {
   (void)GitBufferToggleFlag(a->ed, a->buffer, 'U');
 }
 
+static void OpenGitBranchPicker(CommandArgs *a, GitBranchPickerMode mode) {
+  BufferHandle handle = GitBranchesBufferOpen(a->ed, mode);
+  OpenQueryPicker(a, handle);
+}
+
+static void Cmd_git_branch_checkout(CommandArgs *a) {
+  String8 name = Str8SkipChopWhitespace(a->text);
+  if (name.size == 0) {
+    OpenGitBranchPicker(a, GitBranchPickerMode::Checkout);
+    return;
+  }
+  (void)GitBufferCheckout(a->ed, a->buffer, name);
+}
+
+static void PromptGitBranchCreate(Editor *ed) {
+  CommandLineOpenWith(ed, Str8Lit("git-branch-create "));
+}
+
+static void Cmd_git_branch_create(CommandArgs *a) {
+  String8 name = Str8SkipChopWhitespace(a->text);
+  if (name.size == 0) {
+    PromptGitBranchCreate(a->ed);
+    return;
+  }
+  (void)GitBufferBranchCreate(a->ed, a->buffer, name);
+}
+
+static void PromptGitBranchRename(Editor *ed) {
+  CommandLineOpenWith(ed, Str8Lit("git-branch-rename "));
+}
+
+static void Cmd_git_branch_rename(CommandArgs *a) {
+  String8 name = Str8SkipChopWhitespace(a->text);
+  if (name.size == 0) {
+    PromptGitBranchRename(a->ed);
+    return;
+  }
+  (void)GitBufferBranchRename(a->ed, a->buffer, name);
+}
+
+static void Cmd_git_branch_delete(CommandArgs *a) {
+  String8 name = Str8SkipChopWhitespace(a->text);
+  if (name.size == 0) {
+    OpenGitBranchPicker(a, GitBranchPickerMode::Delete);
+    return;
+  }
+  GitBufferRequestBranchDelete(a->ed, a->buffer, name);
+}
+
+static void Cmd_git_branch_delete_apply(CommandArgs *a) {
+  GitBufferApplyBranchDelete(a->ed, a->buffer);
+}
+
 // ---------------------------------------------------------------------------
 // Meta listings
 // ---------------------------------------------------------------------------
