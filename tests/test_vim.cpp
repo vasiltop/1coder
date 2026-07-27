@@ -1556,6 +1556,17 @@ TEST(vim_clipboard_absent_is_harmless) {
   Destroy(&f);
 }
 
+TEST(vim_insert_less_than) {
+  // Regression: a broken "<C-+>" bind used to poison the global map with a
+  // bare-'<' prefix, so insert mode could not type '<'.
+  Fixture f = MakeFixture("");
+
+  Type(&f, "i<lt>hello<gt><Esc>");
+  CHECK_STR(TextOf(&f), Str8Lit("<hello>"));
+
+  Destroy(&f);
+}
+
 TEST(vim_zoom_adjusts_font_size) {
   Fixture f = MakeFixture("abc");
 
@@ -1565,6 +1576,14 @@ TEST(vim_zoom_adjusts_font_size) {
   CHECK(f.ed.font_size > kFontSizeDefault);
   // The app watches this to know it must rebuild the atlas.
   CHECK(f.ed.font_size_changed);
+
+  f.ed.font_size_changed = false;
+  Type(&f, "<C-0>");
+  CHECK_EQ((i64)f.ed.font_size, (i64)kFontSizeDefault);
+
+  // Ctrl+'+' (Shift+'=') is the alternate zoom-in spelling.
+  Type(&f, "<C-+>");
+  CHECK(f.ed.font_size > kFontSizeDefault);
 
   f.ed.font_size_changed = false;
   Type(&f, "<C-->");
