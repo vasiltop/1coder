@@ -179,11 +179,11 @@ GitResult RunGitArgs(Arena *arena, String8 cwd, const String8 *args, u64 arg_cou
   return result;
 }
 
-GitResult ApplyPatch(Arena *arena, String8 root, String8 patch, bool reverse) {
+GitResult ApplyPatch(Arena *arena, String8 root, String8 patch, bool reverse, bool cached) {
   TempArena scratch = ScratchBegin1(arena);
   String8List argv = {};
   Str8ListPush(scratch.arena, &argv, Str8Lit("apply"));
-  Str8ListPush(scratch.arena, &argv, Str8Lit("--cached"));
+  if (cached) Str8ListPush(scratch.arena, &argv, Str8Lit("--cached"));
   if (reverse) Str8ListPush(scratch.arena, &argv, Str8Lit("--reverse"));
   Str8ListPush(scratch.arena, &argv, Str8Lit("--whitespace=nowarn"));
   Str8ListPush(scratch.arena, &argv, Str8Lit("-"));
@@ -535,11 +535,15 @@ GitResult GitDiscardPath(Arena *arena, String8 root, String8 path) {
 }
 
 GitResult GitStageHunk(Arena *arena, String8 root, String8 patch) {
-  return ApplyPatch(arena, root, patch, false);
+  return ApplyPatch(arena, root, patch, false, true);
 }
 
 GitResult GitUnstageHunk(Arena *arena, String8 root, String8 patch) {
-  return ApplyPatch(arena, root, patch, true);
+  return ApplyPatch(arena, root, patch, true, true);
+}
+
+GitResult GitDiscardHunk(Arena *arena, String8 root, String8 patch) {
+  return ApplyPatch(arena, root, patch, true, false);
 }
 
 GitResult GitCommit(Arena *arena, String8 root, String8 message) {

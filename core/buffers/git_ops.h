@@ -113,7 +113,7 @@ void GitFlagsAppendPush(Arena *arena, String8List *out, GitFlags flags);
 [[nodiscard]] GitDiff GitLoadDiff(Arena *arena, String8 root, String8 path, bool cached);
 
 // Builds a complete patch for one hunk (file headers + hunk) suitable for
-// `git apply --cached` / `git apply --cached --reverse`.
+// `git apply` / `git apply --cached` / `--reverse`.
 [[nodiscard]] String8 GitHunkPatch(Arena *arena, const GitDiffFile *file, const GitHunk *hunk);
 
 [[nodiscard]] GitResult GitStagePath(Arena *arena, String8 root, String8 path);
@@ -121,6 +121,8 @@ void GitFlagsAppendPush(Arena *arena, String8List *out, GitFlags flags);
 [[nodiscard]] GitResult GitDiscardPath(Arena *arena, String8 root, String8 path);
 [[nodiscard]] GitResult GitStageHunk(Arena *arena, String8 root, String8 patch);
 [[nodiscard]] GitResult GitUnstageHunk(Arena *arena, String8 root, String8 patch);
+// Reverse-applies a hunk to the worktree (`git apply --reverse`, not --cached).
+[[nodiscard]] GitResult GitDiscardHunk(Arena *arena, String8 root, String8 patch);
 
 [[nodiscard]] GitResult GitCommit(Arena *arena, String8 root, String8 message);
 [[nodiscard]] GitResult GitPull(Arena *arena, String8 root, GitFlags flags);

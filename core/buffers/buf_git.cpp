@@ -62,8 +62,10 @@ struct GitPayload {
   bool *diff_collapsed;
   u64 diff_collapsed_count;
 
-  // Pending discard confirmation.
+  // Pending discard confirmation. File discard uses path only; hunk discard
+  // also stores the built patch so confirm does not depend on the expanded diff.
   String8 pending_discard_path;
+  String8 pending_discard_patch;
   GitEntryKind pending_discard_kind;
   Arena *pending_arena;
 };
@@ -939,8 +941,8 @@ bool GitBufferUnstageUnderCursor(Editor *ed, Buffer *buffer, View *view) {
 void GitBufferRequestDiscard(Editor *ed, Buffer *buffer, View *view) {
   GitPayload *payload = PayloadOf(buffer);
   GitLineInfo *info = LineAtCursor(payload, view, buffer);
-  if (!payload || !info || info->kind != GitLineKind::File) {
-    EditorSetStatus(ed, Str8Lit("discard: put cursor on a file"));
+  if (!payload || !info) {
+    EditorSetStatus(ed, Str8Lit("discard: put cursor on a file or hunk"));
     return;
   }
   if (info->entry_kind == GitEntryKind::Staged) {
@@ -948,8 +950,43 @@ void GitBufferRequestDiscard(Editor *ed, Buffer *buffer, View *view) {
     return;
   }
 
+  if (info->kind == GitLineKind::HunkHeader || info->kind == GitLineKind::HunkLine) {
+    if (info->entry_kind != GitEntryKind::Unstaged) {
+      EditorSetStatus(ed, Str8Lit("discard: put cursor on an unstaged hunk"));
+      return;
+    }
+    GitExpandedFile *exp = FindExpanded(payload, info->path, info->entry_kind);
+    if (!exp || exp->diff.file_count == 0) {
+      EditorSetStatus(ed, Str8Lit("discard: no hunk under cursor"));
+      return;
+    }
+    GitDiffFile *file = &exp->diff.files[0];
+    if (info->hunk_index >= file->hunk_count) {
+      EditorSetStatus(ed, Str8Lit("discard: no hunk under cursor"));
+      return;
+    }
+
+    TempArena scratch = ScratchBegin();
+    String8 patch = GitHunkPatch(scratch.arena, file, &file->hunks[info->hunk_index]);
+    ArenaClear(payload->pending_arena);
+    payload->pending_discard_path = PushStr8Copy(payload->pending_arena, info->path);
+    payload->pending_discard_patch = PushStr8Copy(payload->pending_arena, patch);
+    payload->pending_discard_kind = info->entry_kind;
+    EditorSetStatusF(ed, "Discard hunk in %.*s? [y/N]", (int)info->path.size,
+                     (char *)info->path.str);
+    EditorAwaitConfirm(ed, CommandId::git_discard_apply, buffer->handle);
+    ScratchEnd(scratch);
+    return;
+  }
+
+  if (info->kind != GitLineKind::File) {
+    EditorSetStatus(ed, Str8Lit("discard: put cursor on a file or hunk"));
+    return;
+  }
+
   ArenaClear(payload->pending_arena);
   payload->pending_discard_path = PushStr8Copy(payload->pending_arena, info->path);
+  payload->pending_discard_patch = String8{};
   payload->pending_discard_kind = info->entry_kind;
   EditorSetStatusF(ed, "Discard %.*s? [y/N]", (int)info->path.size, (char *)info->path.str);
   EditorAwaitConfirm(ed, CommandId::git_discard_apply, buffer->handle);
@@ -960,10 +997,16 @@ void GitBufferApplyDiscard(Editor *ed, Buffer *buffer) {
   if (!payload || payload->pending_discard_path.size == 0) return;
 
   TempArena scratch = ScratchBegin();
-  GitResult result =
-      GitDiscardPath(scratch.arena, payload->root, payload->pending_discard_path);
-  ReportGitResult(ed, &result, Str8Lit("discarded"));
+  GitResult result = {};
+  if (payload->pending_discard_patch.size > 0) {
+    result = GitDiscardHunk(scratch.arena, payload->root, payload->pending_discard_patch);
+    ReportGitResult(ed, &result, Str8Lit("hunk discarded"));
+  } else {
+    result = GitDiscardPath(scratch.arena, payload->root, payload->pending_discard_path);
+    ReportGitResult(ed, &result, Str8Lit("discarded"));
+  }
   payload->pending_discard_path = String8{};
+  payload->pending_discard_patch = String8{};
   ScratchEnd(scratch);
   GitBufferReload(ed, buffer);
 }
