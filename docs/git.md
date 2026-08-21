@@ -13,7 +13,7 @@ below.
 |-----|--------|
 | `s` | Stage file or hunk under the cursor |
 | `u` | Unstage file or hunk under the cursor |
-| `x` | Discard unstaged/untracked (asks `[y/N]`) |
+| `x` | Discard unstaged/untracked file or unstaged hunk (asks `[y/N]`) |
 | `Tab` | On a file, expand/collapse it into hunks; on a hunk, fold just that hunk |
 | `d` | Open a diff view for the file / whole tree |
 | `Enter` | Open the file, or show a commit from the log |

@@ -292,6 +292,65 @@ TEST(git_status_folds_single_hunk) {
   Destroy(&f);
 }
 
+TEST(git_discard_unstaged_hunk) {
+  if (!HaveGit()) return;
+  Fixture f = MakeFixture("git_discard_hunk");
+  if (!InitRepo(&f)) {
+    Destroy(&f);
+    return;
+  }
+
+  WriteFile(&f, "a.txt",
+            Str8Lit("l01\nl02\nl03\nl04\nl05\nl06\nl07\nl08\nl09\nl10\n"));
+  CHECK_EQ(RunIn(f.arena, f.dir.path, {Str8Lit("add"), Str8Lit("a.txt")}).exit_code, 0);
+  CHECK_EQ(RunIn(f.arena, f.dir.path, {Str8Lit("commit"), Str8Lit("-m"), Str8Lit("base")}).exit_code,
+           0);
+  WriteFile(&f, "a.txt",
+            Str8Lit("TOPCHANGE\nl02\nl03\nl04\nl05\nl06\nl07\nl08\nl09\nBOTCHANGE\n"));
+
+  CommandExecLine(&f.ed, Str8Lit("git"));
+  Buffer *buffer = GitStatusBuffer(&f);
+  CHECK(buffer != nullptr);
+  View *view = EditorFocusedView(&f.ed);
+
+  auto cursor_to = [&](String8 needle) {
+    TempArena s = ScratchBegin();
+    String8 t = BufferAll(s.arena, buffer);
+    u64 at = Str8FindFirst(t, needle);
+    CHECK(at < t.size);
+    ViewSetCursorLineColumn(view, buffer, BufferLineFromOffset(buffer, at), 0);
+    ScratchEnd(s);
+  };
+
+  cursor_to(Str8Lit("a.txt"));
+  CHECK(GitBufferToggleExpand(&f.ed, buffer, view));
+  buffer = GitStatusBuffer(&f);
+
+  // Discard the first hunk (TOPCHANGE); leave BOTCHANGE alone.
+  cursor_to(Str8Lit("TOPCHANGE"));
+  EditorProcessSpec(&f.ed, "x");
+  CHECK(f.ed.input.awaiting_confirm);
+  EditorProcessSpec(&f.ed, "y");
+  CHECK(!f.ed.input.awaiting_confirm);
+
+  TempArena scratch = ScratchBegin();
+  FileContents file = OsFileRead(scratch.arena, TempPath(&f.dir, "a.txt"));
+  CHECK(file.ok);
+  CHECK(!Contains(file.data, Str8Lit("TOPCHANGE")));
+  CHECK(Contains(file.data, Str8Lit("BOTCHANGE")));
+  CHECK(Contains(file.data, Str8Lit("l01")));
+
+  // Remaining unstaged change is only the bottom hunk.
+  GitDiff remaining = GitLoadDiff(scratch.arena, f.dir.path, Str8Lit("a.txt"), false);
+  CHECK_EQ(remaining.file_count, 1);
+  CHECK_EQ(remaining.files[0].hunk_count, 1);
+  CHECK(Contains(remaining.files[0].hunks[0].body, Str8Lit("BOTCHANGE")));
+  CHECK(!Contains(remaining.files[0].hunks[0].body, Str8Lit("TOPCHANGE")));
+  ScratchEnd(scratch);
+
+  Destroy(&f);
+}
+
 TEST(git_arg_rebase_toggle_affects_pull_argv) {
   if (!HaveGit()) return;
   Fixture f = MakeFixture("git_flags");
