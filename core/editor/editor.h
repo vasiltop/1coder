@@ -16,8 +16,8 @@
 inline constexpr u64 kMaxRecordedChords = 128;
 
 // What the gutter counts. Relative shows each line's distance from the cursor,
-// with 0 on the cursor's own line, which is what makes a jump count something
-// you read rather than work out.
+// with the absolute 1-based number on the cursor's own line (vim's number +
+// relativenumber), so a jump count is something you read rather than work out.
 //
 // There is no config file, so this is a source-level setting: change
 // kLineNumberModeDefault and rebuild. :number, :relativenumber and :nonumber
@@ -220,8 +220,8 @@ void EditorSetScreen(Editor *ed, RectS32 screen);
 // plus one blank column separating the numbers from the text.
 [[nodiscard]] i32 EditorGutterWidth(Editor *ed, const Panel *panel);
 
-// The number `line` displays: its distance from the cursor when relative (0 on
-// the cursor's own line), otherwise the 1-based line number.
+// The number `line` displays: its distance from the cursor when relative, or
+// the 1-based line number on the cursor's own line / in absolute mode.
 [[nodiscard]] u64 EditorLineNumberLabel(const Editor *ed, const View *view,
                                         const Buffer *buffer, u64 line);
 

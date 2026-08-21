@@ -4,9 +4,10 @@ Fonts are chosen at runtime. Colours are compiled in.
 
 ## Line numbers
 
-The gutter shows each line's distance from the cursor, with `0` on the cursor's
-own line — vim's `relativenumber`. `:number` switches to absolute numbers,
-`:relativenumber` back, and `:nonumber` hides the gutter entirely.
+The gutter shows each line's distance from the cursor, with the absolute
+1-based number on the cursor's own line — vim's `number` + `relativenumber`.
+`:number` switches to absolute numbers, `:relativenumber` back, and
+`:nonumber` hides the gutter entirely.
 
 To change what it starts as, edit one constant in `core/editor/editor.h`:
 
