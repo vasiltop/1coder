@@ -19,6 +19,10 @@ below.
 | `Enter` | Open the file, or show a commit from the log |
 | `l` | Open `[git-log]` |
 | `c` | Prompt for `:git-commit ` |
+| `b b` | Checkout a branch (fuzzy picker) |
+| `b c` | Create and checkout a branch |
+| `b r` | Rename the current branch |
+| `b x` | Delete a local branch (fuzzy picker, then `[y/N]`) |
 | `R` | Refresh |
 | `F` | Pull (honours Args) |
 | `P` | Push (honours Args) |
@@ -47,6 +51,10 @@ One-shot flags also work from the command window: `:git-pull --rebase`,
 | `:git` | Open status |
 | `:git-log` | Open log |
 | `:git-commit <msg>` | Commit staged changes |
+| `:git-checkout [branch]` | Checkout (picker when omitted) |
+| `:git-branch-create <name>` | Create and checkout |
+| `:git-branch-rename <name>` | Rename the current branch |
+| `:git-branch-delete [branch]` | Delete (picker when omitted; confirms) |
 | `:git-pull [flags]` | Pull |
 | `:git-push [flags]` | Push |
 

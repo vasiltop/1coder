@@ -38,3 +38,14 @@ void GitBufferApplyDiscard(Editor *ed, Buffer *buffer);
 [[nodiscard]] bool GitBufferPull(Editor *ed, Buffer *buffer);
 [[nodiscard]] bool GitBufferPush(Editor *ed, Buffer *buffer);
 [[nodiscard]] bool GitBufferCommit(Editor *ed, Buffer *buffer, String8 message);
+
+enum class GitBranchPickerMode : u8 { Checkout = 0, Delete };
+
+// Fuzzy branch picker (`[git-branches]`). Checkout or delete on <CR>.
+[[nodiscard]] BufferHandle GitBranchesBufferOpen(Editor *ed, GitBranchPickerMode mode);
+
+[[nodiscard]] bool GitBufferCheckout(Editor *ed, Buffer *buffer, String8 name);
+[[nodiscard]] bool GitBufferBranchCreate(Editor *ed, Buffer *buffer, String8 name);
+[[nodiscard]] bool GitBufferBranchRename(Editor *ed, Buffer *buffer, String8 new_name);
+void GitBufferRequestBranchDelete(Editor *ed, Buffer *buffer, String8 name);
+void GitBufferApplyBranchDelete(Editor *ed, Buffer *buffer);

@@ -84,6 +84,18 @@ struct GitLog {
   u64 count;
 };
 
+struct GitBranchEntry {
+  String8 name;  // short: "main" or "origin/main"
+  bool is_remote;
+  bool is_current;
+};
+
+struct GitBranchList {
+  GitBranchEntry *entries;
+  u64 count;
+  String8 error;
+};
+
 // Walks up from `start` looking for `.git` (file or directory). Empty on miss.
 [[nodiscard]] String8 GitFindRoot(Arena *arena, String8 start);
 
@@ -130,3 +142,14 @@ void GitFlagsAppendPush(Arena *arena, String8List *out, GitFlags flags);
 
 [[nodiscard]] GitLog GitLoadLog(Arena *arena, String8 root, u64 limit);
 [[nodiscard]] String8 GitShow(Arena *arena, String8 root, String8 rev);
+
+// Locals then remotes via for-each-ref. Skips remote HEAD symrefs.
+[[nodiscard]] GitBranchList GitLoadBranches(Arena *arena, String8 root);
+
+// Local: `git checkout <name>`. Remote-tracking: checkout existing local tip, or
+// `git checkout --track <remote/name>` when none exists.
+[[nodiscard]] GitResult GitCheckout(Arena *arena, String8 root, String8 name);
+[[nodiscard]] GitResult GitBranchCreate(Arena *arena, String8 root, String8 name);
+// Renames the current branch (`git branch -m <new>`).
+[[nodiscard]] GitResult GitBranchRename(Arena *arena, String8 root, String8 new_name);
+[[nodiscard]] GitResult GitBranchDelete(Arena *arena, String8 root, String8 name);

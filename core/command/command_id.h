@@ -239,6 +239,11 @@ inline constexpr CommandFlags CmdSingle = CommandFlags::Single;
   X(git_arg_autostash,     "git-arg-autostash",     "Toggle pull --autostash",         CommandArg::None, CmdHidden|CmdSingle)        \
   X(git_arg_ff_only,       "git-arg-ff-only",       "Toggle pull --ff-only",           CommandArg::None, CmdHidden|CmdSingle)        \
   X(git_arg_set_upstream,  "git-arg-set-upstream",  "Toggle push -u",                  CommandArg::None, CmdHidden|CmdSingle)        \
+  X(git_branch_checkout,   "git-checkout",          "Checkout a branch",               CommandArg::Text, CmdSingle)                  \
+  X(git_branch_create,     "git-branch-create",     "Create and checkout a branch",    CommandArg::Text, CmdSingle)                  \
+  X(git_branch_rename,     "git-branch-rename",     "Rename the current branch",       CommandArg::Text, CmdSingle)                  \
+  X(git_branch_delete,     "git-branch-delete",     "Delete a branch",                 CommandArg::Text, CmdSingle)                  \
+  X(git_branch_delete_apply, "git-branch-delete-apply", "Apply a confirmed branch delete", CommandArg::None, CmdHidden|CmdSingle) \
   /* ---- display ---- */                                                                                                            \
   X(line_numbers_absolute, "number",                "Show absolute line numbers",      CommandArg::None, CmdSingle)                  \
   X(line_numbers_relative, "relativenumber",        "Show relative line numbers",      CommandArg::None, CmdSingle)                  \

@@ -2,7 +2,9 @@
 
 #include "editor/command.h"
 #include "editor/editor.h"
+#include "editor/buffer_registry.h"
 #include "os/os_file.h"
+#include "search/search.h"
 
 // Git status / log / diff as ordinary buffers. Structured line metadata sits
 // beside the rendered text so s/u/TAB know what the cursor is on, the same way
@@ -67,6 +69,8 @@ struct GitPayload {
   String8 pending_discard_path;
   String8 pending_discard_patch;
   GitEntryKind pending_discard_kind;
+  // Pending branch delete (from picker or :git-branch-delete).
+  String8 pending_delete_branch;
   Arena *pending_arena;
 };
 
@@ -416,7 +420,7 @@ void RenderStatus(Editor *ed, Buffer *buffer, GitPayload *payload) {
 
   String8 args = GitFlagsRender(arena, payload->flags);
   push(PushStr8F(arena, "Args: %.*s", (int)args.size, (char *)args.str), GitLineInfo{});
-  push(PushStr8Copy(arena, Str8Lit("Help: s/u stage  TAB hunks  c commit  F/P pull/push  r/a/f/U args")),
+  push(PushStr8Copy(arena, Str8Lit("Help: s/u stage  TAB hunks  c commit  b branch  F/P pull/push  r/a/f/U args")),
        GitLineInfo{});
   push(String8{}, GitLineInfo{});
 
@@ -609,6 +613,10 @@ BufferHandle OpenNamedGit(Editor *ed, String8 name, GitViewMode mode, String8 ro
     KeymapBind(keymap, "a", CommandId::git_arg_autostash);
     KeymapBind(keymap, "f", CommandId::git_arg_ff_only);
     KeymapBind(keymap, "U", CommandId::git_arg_set_upstream);
+    KeymapBind(keymap, "bb", CommandId::git_branch_checkout);
+    KeymapBind(keymap, "bc", CommandId::git_branch_create);
+    KeymapBind(keymap, "br", CommandId::git_branch_rename);
+    KeymapBind(keymap, "bx", CommandId::git_branch_delete);
     buffer->hooks.keymap = keymap;
   }
 
@@ -1190,4 +1198,359 @@ bool GitBufferCommit(Editor *ed, Buffer *buffer, String8 message) {
   ScratchEnd(scratch);
   GitBufferReload(ed, buffer);
   return result.started && result.exit_code == 0;
+}
+
+// ---------------------------------------------------------------------------
+// Branch picker + branch ops
+// ---------------------------------------------------------------------------
+
+struct GitBranchesPayload {
+  Arena *list_arena;
+  Arena *pending_arena;
+  String8 root;
+  GitBranchList branches;
+  String8 *names;  // parallel short names for FuzzyFilter
+  u64 name_count;
+  bool deleting;
+  String8 pending_delete;
+  bool updating;
+};
+
+GitBranchesPayload *BranchesPayloadOf(Buffer *buffer) {
+  if (!buffer || !Str8Match(buffer->name, Str8Lit("[git-branches]"))) return nullptr;
+  return (GitBranchesPayload *)buffer->user_data;
+}
+
+void ReloadStatusIfOpen(Editor *ed) {
+  BufferHandle handle = BufferFromName(&ed->buffers, Str8Lit("[git]"));
+  Buffer *buffer = BufferFromHandle(&ed->buffers, handle);
+  if (buffer) GitBufferReload(ed, buffer);
+}
+
+void ShowStatusAfterBranchOp(Editor *ed, View *view) {
+  BufferHandle handle = GitBufferOpenStatus(ed);
+  if (handle.index == 0) return;
+  if (view) EditorPushJump(ed, view);
+  EditorShowBuffer(ed, handle);
+}
+
+void GitBranchesClose(Editor *ed, Buffer *buffer) {
+  (void)ed;
+  GitBranchesPayload *payload = BranchesPayloadOf(buffer);
+  if (!payload) return;
+  if (payload->list_arena) ArenaRelease(payload->list_arena);
+  if (payload->pending_arena) ArenaRelease(payload->pending_arena);
+  payload->list_arena = nullptr;
+  payload->pending_arena = nullptr;
+}
+
+void GitBranchesRefilter(Editor *ed, Buffer *buffer) {
+  GitBranchesPayload *payload = BranchesPayloadOf(buffer);
+  if (!payload || payload->updating) return;
+  payload->updating = true;
+
+  TempArena scratch = ScratchBegin();
+  String8 query = Str8SkipChopWhitespace(BufferLineText(scratch.arena, buffer, 0));
+  FuzzyResults matches =
+      FuzzyFilter(scratch.arena, payload->names, payload->name_count, query, 200);
+
+  String8List lines = {};
+  Str8ListPush(scratch.arena, &lines, String8{nullptr, 0});
+  for (u64 i = 0; i < matches.count; i += 1) {
+    Str8ListPush(scratch.arena, &lines, matches.items[i].text);
+  }
+
+  String8 body = Str8ListJoin(scratch.arena, &lines, Str8Lit("\n"));
+  u64 query_end = BufferLineEnd(buffer, 0);
+  bool read_only = BufferIsReadOnly(buffer);
+  bool query_only = BufferIsQueryOnly(buffer);
+  buffer->flags &= ~(BufferFlags::ReadOnly | BufferFlags::QueryOnly);
+  BufferReplace(ed, buffer, RangeU64{query_end, BufferSize(buffer)}, body, query_end, query_end);
+  if (read_only) buffer->flags |= BufferFlags::ReadOnly;
+  if (query_only) buffer->flags |= BufferFlags::QueryOnly;
+
+  ScratchEnd(scratch);
+  payload->updating = false;
+}
+
+void GitBranchesOnEdit(Editor *ed, Buffer *buffer, RangeU64 range, u64 new_len) {
+  (void)range;
+  (void)new_len;
+  GitBranchesRefilter(ed, buffer);
+}
+
+bool BranchIsCurrent(const GitBranchesPayload *payload, String8 name) {
+  for (u64 i = 0; i < payload->branches.count; i += 1) {
+    if (payload->branches.entries[i].is_current &&
+        Str8Match(payload->branches.entries[i].name, name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void GitBranchesSubmit(Editor *ed, Buffer *buffer, View *view, String8 line) {
+  (void)line;
+  GitBranchesPayload *payload = BranchesPayloadOf(buffer);
+  if (!payload) return;
+
+  u64 cursor_line = ViewCursorLine(view, buffer);
+  u64 target_line = (cursor_line == 0) ? 1 : cursor_line;
+  if (target_line >= BufferLineCount(buffer)) return;
+
+  TempArena scratch = ScratchBegin();
+  String8 name = Str8SkipChopWhitespace(BufferLineText(scratch.arena, buffer, target_line));
+  if (name.size == 0) {
+    ScratchEnd(scratch);
+    return;
+  }
+
+  if (payload->deleting) {
+    if (BranchIsCurrent(payload, name)) {
+      EditorSetStatus(ed, Str8Lit("cannot delete the current branch"));
+      ScratchEnd(scratch);
+      return;
+    }
+    ArenaClear(payload->pending_arena);
+    payload->pending_delete = PushStr8Copy(payload->pending_arena, name);
+    EditorSetStatusF(ed, "Delete branch %.*s? [y/N]", (int)name.size, (char *)name.str);
+    EditorAwaitConfirm(ed, CommandId::git_branch_delete_apply, buffer->handle);
+    ScratchEnd(scratch);
+    return;
+  }
+
+  GitResult result = GitCheckout(scratch.arena, payload->root, name);
+  ReportGitResult(ed, &result, PushStr8F(scratch.arena, "checked out %.*s", (int)name.size,
+                                         (char *)name.str));
+  bool ok = result.started && result.exit_code == 0;
+  ScratchEnd(scratch);
+
+  if (ok) {
+    BufferHandle picker = buffer->handle;
+    ShowStatusAfterBranchOp(ed, view);
+    BufferClose(&ed->buffers, ed, picker);
+  }
+}
+
+BufferHandle GitBranchesBufferOpen(Editor *ed, GitBranchPickerMode mode) {
+  if (!ed) return BufferHandleZero();
+  if (!GitAvailable(ed->arena)) {
+    EditorSetStatus(ed, Str8Lit("git not found on PATH"));
+    return BufferHandleZero();
+  }
+
+  String8 root = ResolveRoot(ed);
+  if (root.size == 0) {
+    EditorSetStatus(ed, Str8Lit("not a git repository"));
+    return BufferHandleZero();
+  }
+
+  BufferHandle handle = BufferFromName(&ed->buffers, Str8Lit("[git-branches]"));
+  if (handle.index == 0) {
+    handle = BufferOpen(&ed->buffers, BufferKind::FileList, Str8Lit("[git-branches]"));
+  }
+  Buffer *buffer = BufferFromHandle(&ed->buffers, handle);
+  if (!buffer) return BufferHandleZero();
+
+  GitBranchesPayload *payload = (GitBranchesPayload *)buffer->user_data;
+  if (!payload) {
+    payload = PushStruct(buffer->arena, GitBranchesPayload);
+    payload->list_arena = ArenaAlloc(MB(4));
+    payload->pending_arena = ArenaAlloc(KB(4));
+    buffer->user_data = payload;
+    buffer->hooks.on_edit = GitBranchesOnEdit;
+    buffer->hooks.on_submit = GitBranchesSubmit;
+    buffer->hooks.on_close = GitBranchesClose;
+
+    Keymap *keymap = KeymapAlloc(ed->arena, ed->normal_map);
+    KeymapBind(keymap, "<CR>", CommandId::result_open);
+    buffer->hooks.keymap = keymap;
+  } else {
+    ArenaClear(payload->list_arena);
+    ArenaClear(payload->pending_arena);
+    payload->pending_delete = String8{};
+  }
+
+  payload->root = PushStr8Copy(payload->list_arena, root);
+  payload->deleting = (mode == GitBranchPickerMode::Delete);
+  payload->updating = false;
+  payload->branches = GitLoadBranches(payload->list_arena, payload->root);
+  if (payload->branches.error.size > 0) {
+    EditorSetStatus(ed, payload->branches.error);
+    return BufferHandleZero();
+  }
+
+  // Build the candidate name list. Delete mode: local only, skip current.
+  u64 cand = 0;
+  for (u64 i = 0; i < payload->branches.count; i += 1) {
+    GitBranchEntry *e = &payload->branches.entries[i];
+    if (payload->deleting) {
+      if (e->is_remote || e->is_current) continue;
+    }
+    cand += 1;
+  }
+  payload->names = PushArray(payload->list_arena, String8, Max(cand, (u64)1));
+  payload->name_count = 0;
+  for (u64 i = 0; i < payload->branches.count; i += 1) {
+    GitBranchEntry *e = &payload->branches.entries[i];
+    if (payload->deleting) {
+      if (e->is_remote || e->is_current) continue;
+    }
+    payload->names[payload->name_count++] = e->name;
+  }
+
+  buffer->flags |= BufferFlags::QueryOnly;
+  BufferSetText(ed, buffer, String8{nullptr, 0});
+  GitBranchesRefilter(ed, buffer);
+  return handle;
+}
+
+GitPayload *EnsureGitPayload(Editor *ed, Buffer *buffer) {
+  GitPayload *payload = PayloadOf(buffer);
+  if (payload) return payload;
+  BufferHandle status = GitBufferOpenStatus(ed);
+  buffer = BufferFromHandle(&ed->buffers, status);
+  return PayloadOf(buffer);
+}
+
+bool GitBufferCheckout(Editor *ed, Buffer *buffer, String8 name) {
+  GitPayload *payload = EnsureGitPayload(ed, buffer);
+  if (!payload) return false;
+  name = Str8SkipChopWhitespace(name);
+  if (name.size == 0) {
+    EditorSetStatus(ed, Str8Lit("checkout: empty branch name"));
+    return false;
+  }
+
+  TempArena scratch = ScratchBegin();
+  GitResult result = GitCheckout(scratch.arena, payload->root, name);
+  ReportGitResult(ed, &result,
+                  PushStr8F(scratch.arena, "checked out %.*s", (int)name.size, (char *)name.str));
+  bool ok = result.started && result.exit_code == 0;
+  ScratchEnd(scratch);
+  if (ok) ReloadStatusIfOpen(ed);
+  return ok;
+}
+
+bool GitBufferBranchCreate(Editor *ed, Buffer *buffer, String8 name) {
+  GitPayload *payload = EnsureGitPayload(ed, buffer);
+  if (!payload) return false;
+  name = Str8SkipChopWhitespace(name);
+  if (name.size == 0) {
+    EditorSetStatus(ed, Str8Lit("branch-create: empty name"));
+    return false;
+  }
+
+  TempArena scratch = ScratchBegin();
+  GitResult result = GitBranchCreate(scratch.arena, payload->root, name);
+  ReportGitResult(ed, &result,
+                  PushStr8F(scratch.arena, "created %.*s", (int)name.size, (char *)name.str));
+  ScratchEnd(scratch);
+  BufferHandle status = BufferFromName(&ed->buffers, Str8Lit("[git]"));
+  Buffer *status_buf = BufferFromHandle(&ed->buffers, status);
+  if (status_buf) GitBufferReload(ed, status_buf);
+  return result.started && result.exit_code == 0;
+}
+
+bool GitBufferBranchRename(Editor *ed, Buffer *buffer, String8 new_name) {
+  GitPayload *payload = EnsureGitPayload(ed, buffer);
+  if (!payload) return false;
+  new_name = Str8SkipChopWhitespace(new_name);
+  if (new_name.size == 0) {
+    EditorSetStatus(ed, Str8Lit("branch-rename: empty name"));
+    return false;
+  }
+
+  TempArena scratch = ScratchBegin();
+  GitResult result = GitBranchRename(scratch.arena, payload->root, new_name);
+  ReportGitResult(
+      ed, &result,
+      PushStr8F(scratch.arena, "renamed to %.*s", (int)new_name.size, (char *)new_name.str));
+  ScratchEnd(scratch);
+  BufferHandle status = BufferFromName(&ed->buffers, Str8Lit("[git]"));
+  Buffer *status_buf = BufferFromHandle(&ed->buffers, status);
+  if (status_buf) GitBufferReload(ed, status_buf);
+  return result.started && result.exit_code == 0;
+}
+
+void GitBufferRequestBranchDelete(Editor *ed, Buffer *buffer, String8 name) {
+  name = Str8SkipChopWhitespace(name);
+  if (name.size == 0) {
+    EditorSetStatus(ed, Str8Lit("branch-delete: empty name"));
+    return;
+  }
+
+  GitBranchesPayload *branches = BranchesPayloadOf(buffer);
+  if (branches) {
+    if (BranchIsCurrent(branches, name)) {
+      EditorSetStatus(ed, Str8Lit("cannot delete the current branch"));
+      return;
+    }
+    ArenaClear(branches->pending_arena);
+    branches->pending_delete = PushStr8Copy(branches->pending_arena, name);
+    EditorSetStatusF(ed, "Delete branch %.*s? [y/N]", (int)name.size, (char *)name.str);
+    EditorAwaitConfirm(ed, CommandId::git_branch_delete_apply, buffer->handle);
+    return;
+  }
+
+  GitPayload *payload = EnsureGitPayload(ed, buffer);
+  if (!payload) return;
+  BufferHandle status = BufferFromName(&ed->buffers, Str8Lit("[git]"));
+  Buffer *status_buf = BufferFromHandle(&ed->buffers, status);
+  if (!status_buf) return;
+
+  ArenaClear(payload->pending_arena);
+  payload->pending_delete_branch = PushStr8Copy(payload->pending_arena, name);
+  EditorShowBuffer(ed, status);
+  EditorSetStatusF(ed, "Delete branch %.*s? [y/N]", (int)name.size, (char *)name.str);
+  EditorAwaitConfirm(ed, CommandId::git_branch_delete_apply, status_buf->handle);
+}
+
+void GitBufferApplyBranchDelete(Editor *ed, Buffer *buffer) {
+  if (!ed || !buffer) return;
+
+  TempArena scratch = ScratchBegin();
+  String8 name = {};
+  String8 root = {};
+  bool from_picker = false;
+
+  GitBranchesPayload *branches = BranchesPayloadOf(buffer);
+  if (branches) {
+    name = branches->pending_delete;
+    root = branches->root;
+    from_picker = true;
+  } else {
+    GitPayload *payload = PayloadOf(buffer);
+    if (!payload || payload->pending_delete_branch.size == 0) {
+      ScratchEnd(scratch);
+      return;
+    }
+    name = payload->pending_delete_branch;
+    root = payload->root;
+  }
+
+  if (name.size == 0) {
+    ScratchEnd(scratch);
+    return;
+  }
+
+  GitResult result = GitBranchDelete(scratch.arena, root, name);
+  ReportGitResult(ed, &result,
+                  PushStr8F(scratch.arena, "deleted %.*s", (int)name.size, (char *)name.str));
+  bool ok = result.started && result.exit_code == 0;
+  ScratchEnd(scratch);
+
+  if (from_picker) {
+    branches->pending_delete = String8{};
+    if (ok) {
+      BufferHandle picker = buffer->handle;
+      View *view = EditorFocusedView(ed);
+      ShowStatusAfterBranchOp(ed, view);
+      BufferClose(&ed->buffers, ed, picker);
+    }
+  } else {
+    GitPayload *payload = PayloadOf(buffer);
+    if (payload) payload->pending_delete_branch = String8{};
+    if (ok) GitBufferReload(ed, buffer);
+  }
 }
